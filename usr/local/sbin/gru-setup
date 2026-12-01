@@ -27,8 +27,15 @@ if ! apt-cache policy linux-image-rpi-2712 | grep -q 'Candidate: [0-9]'; then
 fi
 
 # --- 2. packages -----------------------------------------------------------------
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
+# The repo's cloudflared/grafana apt sources have no signing keys on a fresh OS
+# (see README, optional section), which makes `apt-get update` exit non-zero.
+# Everything needed here comes from the Debian and Raspberry Pi repos.
+apt-get update || echo "WARNING: apt-get update reported errors (missing cloudflared/grafana keys?) - continuing" >&2
+# --force-confold: /etc/dnsmasq.conf is already there from the repo; keep it
+# instead of stopping on dpkg's conffile prompt.
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef \
+    "${PACKAGES[@]}"
 
 # --- 3. /srv (USB disk holding tftpboot, squashfs and built images) --------------
 if ! grep -qE '^[^#]*[[:space:]]/srv[[:space:]]' /etc/fstab; then
@@ -40,11 +47,16 @@ fi
 systemctl daemon-reload
 mountpoint -q /srv || mount /srv || { echo "could not mount /srv" >&2; exit 1; }
 
-# The repo's srv/tftpboot files are hidden if they were checked out before
-# /srv was mounted on top - (re)write them onto the real disk.
+# Put every tracked file back in place:
+#  - installing dnsmasq replaces the repo's /usr/lib/systemd/system/dnsmasq.service
+#    with the stock unit (the wait-for-srv drop-in relies on its Restart=always)
+#  - the repo's srv/tftpboot files are hidden if they were checked out before
+#    /srv was mounted on top
 mkdir -p /srv/tftpboot /srv/squashfs /srv/images
-if git -C / rev-parse --git-dir >/dev/null 2>&1; then
-    git -C / checkout -- srv/tftpboot/cmdline.txt srv/tftpboot/config.txt
+if [ -d /.git ]; then
+    git -C / checkout HEAD -- .
+else
+    echo "WARNING: / is not a checkout of the gru repo - config files not restored" >&2
 fi
 
 # --- 4. permissions git does not always keep -------------------------------------

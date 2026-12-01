@@ -54,6 +54,7 @@ Raspberry Pi kernel (`linux-image-rpi-2712`), modules and busybox.
 4. Check this repo out at `/`:
    ```sh
    sudo -i
+   apt update && apt install -y git
    cd /
    git init
    git remote add origin https://github.com/EXCS-Project-Mammoth/gru.git
@@ -93,6 +94,7 @@ To add a minion: add a `dhcp-host=<MAC>,<IP>,<hostname>,infinite` line to
 ## Updating the minion OS
 
 ```sh
+rm -rf /var/tmp/minion-rootfs                               # the script wants an empty dir
 /root/scripts/init-minion-image.sh /var/tmp/minion-rootfs   # new node.squashfs
 build-ramboot-initramfs                                     # stage
 promote-ramboot                                             # serve
@@ -106,9 +108,20 @@ After a kernel upgrade on gru, run `build-ramboot-initramfs` and
 
 ## Optional: Cloudflare tunnel, Prometheus, Grafana
 
-The apt sources for these are in `etc/apt/sources.list.d/`. For the tunnel,
-install `cloudflared`, then put the token in a file that is **not** in this
-(public) repo:
+The apt sources for these are in `etc/apt/sources.list.d/`, but a fresh OS
+does not have their signing keys, so `apt update` complains about both until
+you add them (`gru-setup` carries on regardless):
+
+```sh
+mkdir -p --mode=0755 /usr/share/keyrings /etc/apt/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-public-v2.gpg \
+  -o /usr/share/keyrings/cloudflare-public-v2.gpg
+curl -fsSL https://apt.grafana.com/gpg.key | gpg --dearmor -o /etc/apt/keyrings/grafana.gpg
+apt update
+apt install -y cloudflared prometheus prometheus-node-exporter grafana
+```
+
+For the tunnel, put the token in a file that is **not** in this (public) repo:
 
 ```sh
 mkdir -p /etc/cloudflared
