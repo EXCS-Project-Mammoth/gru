@@ -1,0 +1,66 @@
+#!/bin/bash
+# Build the minion ramboot set into /srv/images/ramboot/.
+# Tracked in the gru repo (EXCS-Project-Mammoth/gru) - edit it there.
+#
+# Never use bare mkinitramfs/update-initramfs for this: both default to
+# /etc/initramfs-tools, which is gru's own boot config.
+#
+# Usage: build-ramboot-initramfs [kernel-version]
+# Then:  promote-ramboot   (copies the staged set into /srv/tftpboot)
+set -euo pipefail
+
+RB=/etc/initramfs-tools-ramboot
+SQ=/srv/squashfs/node.squashfs
+OUT=/srv/images/ramboot
+KVER="${1:-$(ls -1 /lib/modules | grep -- '-rpi-2712$' | sort -V | tail -1)}"
+KDIR=/usr/lib/linux-image-$KVER
+
+[ "$EUID" -eq 0 ]            || { echo "run as root" >&2; exit 1; }
+[ -d "$RB" ]                 || { echo "$RB missing - is the gru repo checked out at /?" >&2; exit 1; }
+mountpoint -q /srv           || { echo "/srv not mounted" >&2; exit 1; }
+[ -f "$SQ" ]                 || { echo "$SQ missing - build the image first (init-minion-image.sh)" >&2; exit 1; }
+[ -n "$KVER" ]               || { echo "no *-rpi-2712 kernel in /lib/modules - install linux-image-rpi-2712" >&2; exit 1; }
+[ -d "/lib/modules/$KVER" ]  || { echo "no modules for kernel $KVER" >&2; exit 1; }
+[ -f "/boot/vmlinuz-$KVER" ] || { echo "no /boot/vmlinuz-$KVER" >&2; exit 1; }
+[ -d "$KDIR/broadcom" ]      || { echo "no DTBs in $KDIR/broadcom" >&2; exit 1; }
+echo "Building for kernel $KVER"
+
+mkdir -p "$(dirname "$OUT")"
+NEW="$OUT.new"
+rm -rf "$NEW"; mkdir -p "$NEW"
+mkinitramfs -d "$RB" -o "$NEW/initramfs_2712" "$KVER"
+
+# Verify before replacing the previous good build. Capture the listing first:
+# "lsinitramfs | grep -q" exits 141 under pipefail and would misreport.
+listing="$(lsinitramfs "$NEW/initramfs_2712")"
+missing=0
+for want in '^node\.squashfs$' '^scripts/ramboot$' '/squashfs\.ko(\.[a-z]+)?$' '/overlay\.ko(\.[a-z]+)?$'; do
+    if grep -qE "$want" <<<"$listing"; then echo "  ok: $want"
+    else echo "  MISSING: $want" >&2; missing=1; fi
+done
+if [ "$missing" -ne 0 ]; then
+    rm -rf "$NEW"; echo "build unusable, previous $OUT left alone" >&2; exit 1
+fi
+
+# Kernel, DTBs and overlays all come from the same linux-image package as the
+# modules inside the initramfs, so the set is matched by construction - no
+# matter what /boot/firmware holds or whether gru has rebooted since an upgrade.
+cp "/boot/vmlinuz-$KVER" "$NEW/kernel_2712.img"
+cp "$KDIR"/broadcom/bcm2712*.dtb "$NEW/"
+cp -r "$KDIR/overlays" "$NEW/overlays"
+
+{
+    echo "kver=$KVER"
+    echo "squashfs_sha256=$(sha256sum "$SQ" | cut -d' ' -f1)"
+    echo "confdir_sha256=$(cat "$RB/modules" "$RB/hooks/node-squashfs" "$RB/scripts/ramboot" | sha256sum | cut -d' ' -f1)"
+    echo "built=$(date -Is)"
+} > "$NEW/BUILD-INFO"
+
+rm -rf "$OUT.prev"
+[ -d "$OUT" ] && mv "$OUT" "$OUT.prev"
+mv "$NEW" "$OUT"
+
+echo
+echo "$OUT/initramfs_2712  ($(du -h "$OUT/initramfs_2712" | cut -f1))"
+echo "built for $KVER   (gru is running $(uname -r))"
+echo "Staged only. Run promote-ramboot to serve it to the minions."

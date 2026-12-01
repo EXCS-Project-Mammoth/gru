@@ -1,0 +1,70 @@
+#!/bin/bash
+# One-time (and safe to re-run) setup of a fresh gru after the gru repo has
+# been checked out at /. See /README.md for the full procedure.
+# Tracked in the gru repo (EXCS-Project-Mammoth/gru) - edit it there.
+#
+# Usage: gru-setup [srv-disk-uuid]
+#   srv-disk-uuid  filesystem UUID of the ext4 disk to mount at /srv
+#                  (default: the original gru USB disk). `lsblk -f` shows it.
+set -euo pipefail
+
+SRV_UUID="${1:-39193ac1-abfe-44e5-ad2c-03f85be4dc44}"
+PACKAGES=(dnsmasq squashfs-tools debootstrap initramfs-tools busybox klibc-utils zstd linux-image-rpi-2712)
+
+[ "$EUID" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+
+# --- 1. sanity: this has to be Raspberry Pi OS (arm64) on a Pi 5 ---------------
+# build-ramboot-initramfs packs gru's own kernel, modules and busybox into the
+# minions' initramfs, so gru must run the same arm64 Raspberry Pi kernel the
+# minions boot. Plain Debian/Ubuntu do not ship linux-image-*-rpi-2712.
+[ "$(dpkg --print-architecture)" = arm64 ] || { echo "gru must be arm64" >&2; exit 1; }
+if ! tr -d '\0' </proc/device-tree/model 2>/dev/null | grep -q 'Raspberry Pi 5'; then
+    echo "WARNING: this does not look like a Raspberry Pi 5" >&2
+fi
+if ! apt-cache policy linux-image-rpi-2712 | grep -q 'Candidate: [0-9]'; then
+    echo "linux-image-rpi-2712 is not available - install Raspberry Pi OS Lite 64-bit, not plain Debian/Ubuntu" >&2
+    exit 1
+fi
+
+# --- 2. packages -----------------------------------------------------------------
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
+
+# --- 3. /srv (USB disk holding tftpboot, squashfs and built images) --------------
+if ! grep -qE '^[^#]*[[:space:]]/srv[[:space:]]' /etc/fstab; then
+    [ -e "/dev/disk/by-uuid/$SRV_UUID" ] \
+        || echo "WARNING: no disk with UUID $SRV_UUID attached right now (lsblk -f)" >&2
+    echo "UUID=$SRV_UUID /srv ext4 rw,noexec,auto,nofail,x-systemd.device-timeout=300s 0 2" >> /etc/fstab
+    echo "added /srv to /etc/fstab"
+fi
+systemctl daemon-reload
+mountpoint -q /srv || mount /srv || { echo "could not mount /srv" >&2; exit 1; }
+
+# The repo's srv/tftpboot files are hidden if they were checked out before
+# /srv was mounted on top - (re)write them onto the real disk.
+mkdir -p /srv/tftpboot /srv/squashfs /srv/images
+if git -C / rev-parse --git-dir >/dev/null 2>&1; then
+    git -C / checkout -- srv/tftpboot/cmdline.txt srv/tftpboot/config.txt
+fi
+
+# --- 4. permissions git does not always keep -------------------------------------
+chmod 755 /etc/initramfs-tools-ramboot/hooks/node-squashfs \
+          /etc/initramfs-tools-ramboot/scripts/ramboot \
+          /usr/local/sbin/build-ramboot-initramfs \
+          /usr/local/sbin/promote-ramboot \
+          /usr/local/sbin/gru-setup
+
+# --- 5. services -----------------------------------------------------------------
+systemctl daemon-reload
+systemctl enable dnsmasq
+systemctl restart dnsmasq
+
+cat <<'MSG'
+
+gru-setup done. Next:
+  1. build the minion image:  init-minion-image.sh <rootfs-dir>   (scripts repo)
+     -> /srv/squashfs/node.squashfs
+  2. build-ramboot-initramfs
+  3. promote-ramboot
+  4. power on / reboot the minions
+MSG

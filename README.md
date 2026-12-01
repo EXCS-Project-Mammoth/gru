@@ -1,19 +1,127 @@
 # EXCS Mammoth Gru
 
-Cloning this repo in root should add all of the necessary files automatically, such as `/etc/dnsmasq.conf`.
+Gru is the head node. It network-boots the minion Pi 5s into a small Debian
+system that runs entirely from their RAM: nothing on the minions' disks, nothing
+mounted from gru after boot, every reboot starts clean.
 
-To clone:
+This repo is checked out at `/` on gru, so each file here sits at its real path
+(`etc/dnsmasq.conf` is `/etc/dnsmasq.conf`). `.gitignore` ignores everything
+else on the system. A new file in a subfolder needs `git add -f <PATH>` once.
+
+## How a minion boots
+
+1. The minion's EEPROM bootloader asks for DHCP. **dnsmasq** on gru
+   (`/etc/dnsmasq.conf`) gives it a fixed IP and hostname by MAC
+   (`dhcp-host=` lines) and points it at gru's TFTP server.
+2. It downloads `config.txt`, `cmdline.txt`, `kernel_2712.img`,
+   `initramfs_2712` and the `bcm2712*.dtb` device tree from `/srv/tftpboot`.
+   `auto_initramfs=1` in `config.txt` makes the firmware load the initramfs.
+3. The minion OS (`node.squashfs`) is **inside** `initramfs_2712`, so after
+   TFTP everything the minion needs is in its RAM.
+4. `cmdline.txt` says `boot=ramboot`, which runs
+   `/etc/initramfs-tools-ramboot/scripts/ramboot` inside the initramfs. It
+   mounts the squashfs read-only, puts a tmpfs (50 % of RAM) over it with
+   overlayfs so `/` is writable, copies the hostname and DNS from the kernel's
+   DHCP lease into it, and hands over to systemd.
+
+The pieces on gru:
+
+| Path | What it is |
+|---|---|
+| `/srv/squashfs/node.squashfs` | Minion OS image, made by `init-minion-image.sh` ([scripts repo](https://github.com/EXCS-Project-Mammoth/scripts)) |
+| `/etc/initramfs-tools-ramboot/` | initramfs-tools config for the **minion** initramfs (gru's own stays in `/etc/initramfs-tools`) |
+| `/usr/local/sbin/build-ramboot-initramfs` | Builds kernel + initramfs (with the squashfs) + DTBs + overlays into `/srv/images/ramboot/` |
+| `/usr/local/sbin/promote-ramboot` | Copies that build into `/srv/tftpboot`; `--rollback` restores the previous one |
+| `/usr/local/sbin/gru-setup` | Installs packages, mounts `/srv`, enables dnsmasq |
+| `/etc/systemd/system/dnsmasq.service.d/10-wait-for-srv.conf` | dnsmasq waits for the `/srv` USB disk |
+
+## Setting up gru from scratch
+
+Gru must be a **Raspberry Pi 5 running Raspberry Pi OS Lite 64-bit (trixie)**.
+Not plain Debian or Ubuntu: the minion initramfs is built from gru's own
+Raspberry Pi kernel (`linux-image-rpi-2712`), modules and busybox.
+
+1. Flash Raspberry Pi OS Lite 64-bit, set a user and enable SSH in Raspberry
+   Pi Imager, boot it on gru's wired network.
+2. Give gru its static address (the dnsmasq DHCP range stops at .180 so it
+   never hands this out):
+   ```sh
+   sudo nmcli con mod "Wired connection 1" ipv4.method manual \
+     ipv4.addresses 192.168.1.186/24 ipv4.gateway 192.168.1.1 ipv4.dns 1.1.1.1
+   sudo nmcli con up "Wired connection 1"
+   ```
+3. Plug in the `/srv` USB disk (ext4). Note its UUID with `lsblk -f`.
+4. Check this repo out at `/`:
+   ```sh
+   sudo -i
+   cd /
+   git init
+   git remote add origin https://github.com/EXCS-Project-Mammoth/gru.git
+   git fetch
+   git checkout -f main
+   ```
+   This overwrites `/etc/ssh/sshd_config` (public keys + `ca.pub` user
+   certificates). Check you can still SSH in from a second terminal before
+   closing the first.
+5. Run the setup (pass the disk UUID if it is not the original gru disk):
+   ```sh
+   gru-setup [srv-disk-uuid]
+   ```
+6. Build the minion image. The rootfs directory must **not** be under `/srv`
+   (it is mounted `noexec`, which breaks the chroot):
+   ```sh
+   git clone https://github.com/EXCS-Project-Mammoth/scripts.git /root/scripts
+   /root/scripts/init-minion-image.sh /var/tmp/minion-rootfs
+   ```
+   It writes `/srv/squashfs/node.squashfs`.
+7. Build and serve the boot files:
+   ```sh
+   build-ramboot-initramfs
+   promote-ramboot
+   ```
+8. Power on the minions.
+
+### Minions
+
+Each minion's EEPROM must include network boot (`2`) in its boot order, e.g.
+`BOOT_ORDER=0xf21` (SD card, then network). Set it once per minion with
+`sudo rpi-eeprom-config --edit` while it is booted from an SD card.
+
+To add a minion: add a `dhcp-host=<MAC>,<IP>,<hostname>,infinite` line to
+`/etc/dnsmasq.conf` and `systemctl restart dnsmasq`.
+
+## Updating the minion OS
 
 ```sh
-cd /
-git init
-git remote add origin https://github.com/EXCS-Project-Mammoth/gru.git
-git fetch
-git checkout -f main
+/root/scripts/init-minion-image.sh /var/tmp/minion-rootfs   # new node.squashfs
+build-ramboot-initramfs                                     # stage
+promote-ramboot                                             # serve
+# reboot the minions
 ```
 
-To add a new file it may be necessary to execute `git add -f <PATH>`, particularly if it's in a subfolder.
+If the new image does not boot: `promote-ramboot --rollback`.
 
-Other things that need configuring:
+After a kernel upgrade on gru, run `build-ramboot-initramfs` and
+`promote-ramboot` again so the minions get the matching kernel and modules.
 
-- Cloudflared needs installing and running separately. After cloning, update `/etc/systemd/system/cloudflared.service`, filling in the token as needed.
+## Optional: Cloudflare tunnel, Prometheus, Grafana
+
+The apt sources for these are in `etc/apt/sources.list.d/`. For the tunnel,
+install `cloudflared`, then put the token in a file that is **not** in this
+(public) repo:
+
+```sh
+mkdir -p /etc/cloudflared
+echo 'TUNNEL_TOKEN=<token>' > /etc/cloudflared/tunnel.env
+chmod 600 /etc/cloudflared/tunnel.env
+systemctl enable --now cloudflared cloudflared-update.timer
+```
+
+## Notes
+
+- `/etc/fstab` is no longer tracked (it held the old SD card's partition IDs,
+  which stop a freshly flashed card from booting). `gru-setup` adds the
+  `/srv` line itself. Checking this branch out on a system that has the old
+  commit checked out **deletes `/etc/fstab`**, so only do that on a fresh gru.
+- `/etc/exports` (the old NFS-root setup) is kept for reference but nothing
+  needs NFS any more and `gru-setup` does not install an NFS server.

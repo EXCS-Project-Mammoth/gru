@@ -1,0 +1,55 @@
+#!/bin/sh
+# RAM-root boot, selected by boot=ramboot on the kernel command line.
+# node.squashfs is already baked into this initramfs at /node.squashfs by the
+# node-squashfs hook - there is no network fetch here.
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+. /scripts/functions
+
+mountroot()
+{
+    modprobe squashfs
+    modprobe overlay
+    modprobe loop
+
+    [ -f /node.squashfs ] || panic "ramboot: /node.squashfs not in initramfs"
+
+    mkdir -p /ro /rw
+    mount -t tmpfs -o size=50% tmpfs /rw || panic "ramboot: tmpfs mount failed"
+
+    mount -t squashfs -o loop,ro /node.squashfs /ro \
+        || panic "ramboot: squashfs mount failed"
+
+    mkdir -p /rw/upper /rw/work
+    mount -t overlay overlay \
+        -o lowerdir=/ro,upperdir=/rw/upper,workdir=/rw/work \
+        "${rootmnt}" \
+        || panic "ramboot: overlay mount failed"
+
+    # Every node boots the same image, so per-node identity comes from the
+    # kernel's ip=dhcp lease. Write it into the overlay (RAM only) so systemd
+    # does not replace the DHCP hostname with whatever the image was built with.
+    h="$(cat /proc/sys/kernel/hostname)"
+    if [ -n "$h" ] && [ "$h" != "(none)" ]; then
+        echo "$h" > "${rootmnt}/etc/hostname"
+    fi
+    # Same for DNS: /proc/net/pnp is the lease in resolv.conf format.
+    if grep -q '^nameserver' /proc/net/pnp 2>/dev/null; then
+        rm -f "${rootmnt}/etc/resolv.conf"
+        cp /proc/net/pnp "${rootmnt}/etc/resolv.conf"
+    fi
+
+    # Park the backing mounts under the initramfs's own /run. initramfs-tools'
+    # init does "mount -o move /run ${rootmnt}/run" just before run-init, so
+    # anything under /run rides along and stays visible at /run/rootfs.* in the
+    # real OS. (The overlay survives either way - overlayfs private-clones its
+    # layer mounts - this is purely so the layers are reachable by path.)
+    mkdir -p /run/rootfs.ro /run/rootfs.rw
+    mount --move /ro /run/rootfs.ro
+    mount --move /rw /run/rootfs.rw
+}

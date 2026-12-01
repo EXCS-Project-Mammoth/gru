@@ -6,7 +6,8 @@ Wants=network-online.target
 [Service]
 TimeoutStartSec=15
 Type=notify
-ExecStart=/usr/bin/cloudflared tunnel --protocol http2 run --token FILL_IN_TOKEN_HERE 
+EnvironmentFile=/etc/cloudflared/tunnel.env
+ExecStart=/usr/bin/cloudflared tunnel --protocol http2 run
 Restart=on-failure
 RestartSec=5s
 

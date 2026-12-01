@@ -1,0 +1,62 @@
+#!/bin/bash
+# Copy the staged ramboot set (/srv/images/ramboot, from build-ramboot-initramfs)
+# into the TFTP root so the minions boot it on their next power-on/reboot.
+# Tracked in the gru repo (EXCS-Project-Mammoth/gru) - edit it there.
+#
+# config.txt and cmdline.txt in /srv/tftpboot come from the gru repo and are
+# left alone. The files this replaces are kept in /srv/images/tftpboot.prev,
+# so `promote-ramboot --rollback` puts the previous set back.
+set -euo pipefail
+
+SRC=/srv/images/ramboot
+TFTP=/srv/tftpboot
+PREV=/srv/images/tftpboot.prev
+# What a ramboot set consists of (relative to $SRC / $TFTP).
+FILES=(kernel_2712.img initramfs_2712 BUILD-INFO)
+
+[ "$EUID" -eq 0 ]   || { echo "run as root" >&2; exit 1; }
+mountpoint -q /srv  || { echo "/srv not mounted" >&2; exit 1; }
+mkdir -p "$TFTP"
+
+install_set() {  # install_set <from-dir>: copy a set into $TFTP, each file atomically
+    local from="$1" f
+    for f in "${FILES[@]}"; do
+        cp "$from/$f" "$TFTP/.$f.tmp" && mv -f "$TFTP/.$f.tmp" "$TFTP/$f"
+    done
+    rm -f "$TFTP"/bcm2712*.dtb
+    cp "$from"/bcm2712*.dtb "$TFTP/"
+    rm -rf "$TFTP/overlays.new"
+    cp -r "$from/overlays" "$TFTP/overlays.new"
+    rm -rf "$TFTP/overlays"
+    mv "$TFTP/overlays.new" "$TFTP/overlays"
+}
+
+if [ "${1:-}" = "--rollback" ]; then
+    [ -f "$PREV/BUILD-INFO" ] || { echo "no previous set in $PREV" >&2; exit 1; }
+    install_set "$PREV"
+    echo "Rolled back to:"; cat "$TFTP/BUILD-INFO"
+    exit 0
+fi
+
+[ -f "$SRC/BUILD-INFO" ] || { echo "$SRC has no build - run build-ramboot-initramfs first" >&2; exit 1; }
+for f in "${FILES[@]}" overlays; do
+    [ -e "$SRC/$f" ] || { echo "$SRC/$f missing - rebuild" >&2; exit 1; }
+done
+
+# Keep what is being served now, if it is a ramboot set.
+if [ -f "$TFTP/BUILD-INFO" ]; then
+    rm -rf "$PREV"; mkdir -p "$PREV"
+    for f in "${FILES[@]}"; do cp "$TFTP/$f" "$PREV/"; done
+    cp "$TFTP"/bcm2712*.dtb "$PREV/" 2>/dev/null || true
+    cp -r "$TFTP/overlays" "$PREV/overlays"
+fi
+
+install_set "$SRC"
+
+grep -q 'boot=ramboot' "$TFTP/cmdline.txt" 2>/dev/null \
+    || echo "WARNING: $TFTP/cmdline.txt has no boot=ramboot - minions will not RAM-boot" >&2
+grep -q '^auto_initramfs=1' "$TFTP/config.txt" 2>/dev/null \
+    || echo "WARNING: $TFTP/config.txt has no auto_initramfs=1 - the initramfs will not load" >&2
+
+echo "Now serving:"; cat "$TFTP/BUILD-INFO"
+echo "Reboot the minions to pick it up."

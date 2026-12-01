@@ -1,0 +1,19 @@
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+
+SQUASHFS=/srv/squashfs/node.squashfs
+
+# Fail loudly. An initramfs built without the rootfs would TFTP to a minion
+# just fine and then panic with no clue why; better to break the build here.
+if [ ! -f "$SQUASHFS" ]; then
+    echo "node-squashfs hook: $SQUASHFS is missing - refusing to build a" >&2
+    echo "ramboot initramfs with no root filesystem in it." >&2
+    exit 1
+fi
+
+cp "$SQUASHFS" "$DESTDIR/node.squashfs"

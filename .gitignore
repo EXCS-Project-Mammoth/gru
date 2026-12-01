@@ -1,3 +1,5 @@
+# This repo is checked out at / on gru: ignore everything except the files
+# below. Files in subfolders still need `git add -f` the first time.
 *
 !.gitignore
 !README.md
@@ -5,11 +7,15 @@
 !etc/apt/sources.list.d/*
 !etc/dnsmasq.conf
 !etc/exports
-!etc/fstab
+!etc/initramfs-tools-ramboot/**
 !etc/prometheus/prometheus.yml
 !etc/ssh/ca.pub
 !etc/ssh/sshd_config
 !etc/systemd/system/cloudflared*
+!etc/systemd/system/dnsmasq.service.d/*
 !srv/tftpboot/cmdline.txt
 !srv/tftpboot/config.txt
 !usr/lib/systemd/system/dnsmasq.service
+!usr/local/sbin/build-ramboot-initramfs
+!usr/local/sbin/gru-setup
+!usr/local/sbin/promote-ramboot
