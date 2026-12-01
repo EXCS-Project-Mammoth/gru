@@ -30,7 +30,11 @@ fi
 # the kernel is on the SD card) or installable from the Raspberry Pi archive.
 # `Installed:`/`Candidate:` print a version starting with a digit or an epoch
 # like `1:6.18...`; "(none)" means neither.
-if ! apt-cache policy linux-image-rpi-2712 2>/dev/null | grep -qE '(Installed|Candidate): [0-9]'; then
+# Capture first, then grep a here-string: `apt-cache ... | grep -q` would leave
+# apt-cache killed by SIGPIPE (141), which under `set -o pipefail` makes the
+# whole test look failed even when grep matched.
+kpol="$(apt-cache policy linux-image-rpi-2712 2>/dev/null || true)"
+if ! grep -qE '(Installed|Candidate): [0-9]' <<<"$kpol"; then
     echo "linux-image-rpi-2712 is neither installed nor installable - install Raspberry Pi OS Lite 64-bit, not plain Debian/Ubuntu" >&2
     exit 1
 fi
