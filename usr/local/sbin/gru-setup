@@ -23,8 +23,9 @@ PACKAGES=(dnsmasq squashfs-tools debootstrap initramfs-tools busybox klibc-utils
 # minions' initramfs, so gru must run the same arm64 Raspberry Pi kernel the
 # minions boot. Plain Debian/Ubuntu do not ship linux-image-*-rpi-2712.
 [ "$(dpkg --print-architecture)" = arm64 ] || { echo "gru must be arm64" >&2; exit 1; }
-if ! tr -d '\0' </proc/device-tree/model 2>/dev/null | grep -q 'Raspberry Pi 5'; then
-    echo "WARNING: this does not look like a Raspberry Pi 5" >&2
+model="$(tr -d '\0' </proc/device-tree/model 2>/dev/null || true)"
+if ! grep -q 'Raspberry Pi 5' <<<"$model"; then
+    echo "WARNING: this does not look like a Raspberry Pi 5 (model: ${model:-unknown})" >&2
 fi
 # Accept it either already installed (the normal state on Raspberry Pi OS, where
 # the kernel is on the SD card) or installable from the Raspberry Pi archive.
