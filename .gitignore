@@ -12,7 +12,6 @@
 !etc/ssh/ca.pub
 !etc/ssh/sshd_config
 !etc/systemd/system/cloudflared*
-!etc/systemd/system/dnsmasq.service.d/*
 !srv/tftpboot/cmdline.txt
 !srv/tftpboot/config.txt
 !usr/lib/systemd/system/dnsmasq.service

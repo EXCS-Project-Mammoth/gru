@@ -3,12 +3,17 @@
 # been checked out at /. See /README.md for the full procedure.
 # Tracked in the gru repo (EXCS-Project-Mammoth/gru) - edit it there.
 #
-# Usage: gru-setup [srv-disk-uuid]
-#   srv-disk-uuid  filesystem UUID of the ext4 disk to mount at /srv
-#                  (default: the original gru USB disk). `lsblk -f` shows it.
+# Usage: gru-setup
+#
+# /srv is just a directory on gru's own rootfs - the boot files that live there
+# (tftpboot, squashfs, built images) are small and are all generated at runtime
+# by init-minion-image.sh, build-ramboot-initramfs and promote-ramboot. Nothing
+# in /srv is tracked in git except the static srv/tftpboot/{cmdline,config}.txt,
+# and no external disk is involved. (If you ever want /srv on a separate USB
+# disk instead, add an fstab line for it and re-add the dnsmasq wait-for-srv
+# drop-in - see git history.)
 set -euo pipefail
 
-SRV_UUID="${1:-39193ac1-abfe-44e5-ad2c-03f85be4dc44}"
 PACKAGES=(dnsmasq squashfs-tools debootstrap initramfs-tools busybox klibc-utils zstd linux-image-rpi-2712)
 
 [ "$EUID" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -21,8 +26,12 @@ PACKAGES=(dnsmasq squashfs-tools debootstrap initramfs-tools busybox klibc-utils
 if ! tr -d '\0' </proc/device-tree/model 2>/dev/null | grep -q 'Raspberry Pi 5'; then
     echo "WARNING: this does not look like a Raspberry Pi 5" >&2
 fi
-if ! apt-cache policy linux-image-rpi-2712 | grep -q 'Candidate: [0-9]'; then
-    echo "linux-image-rpi-2712 is not available - install Raspberry Pi OS Lite 64-bit, not plain Debian/Ubuntu" >&2
+# Accept it either already installed (the normal state on Raspberry Pi OS, where
+# the kernel is on the SD card) or installable from the Raspberry Pi archive.
+# `Installed:`/`Candidate:` print a version starting with a digit or an epoch
+# like `1:6.18...`; "(none)" means neither.
+if ! apt-cache policy linux-image-rpi-2712 2>/dev/null | grep -qE '(Installed|Candidate): [0-9]'; then
+    echo "linux-image-rpi-2712 is neither installed nor installable - install Raspberry Pi OS Lite 64-bit, not plain Debian/Ubuntu" >&2
     exit 1
 fi
 
@@ -37,26 +46,17 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
     -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef \
     "${PACKAGES[@]}"
 
-# --- 3. /srv (USB disk holding tftpboot, squashfs and built images) --------------
-if ! grep -qE '^[^#]*[[:space:]]/srv[[:space:]]' /etc/fstab; then
-    [ -e "/dev/disk/by-uuid/$SRV_UUID" ] \
-        || echo "WARNING: no disk with UUID $SRV_UUID attached right now (lsblk -f)" >&2
-    echo "UUID=$SRV_UUID /srv ext4 rw,noexec,auto,nofail,x-systemd.device-timeout=300s 0 2" >> /etc/fstab
-    echo "added /srv to /etc/fstab"
-fi
-systemctl daemon-reload
-mountpoint -q /srv || mount /srv || { echo "could not mount /srv" >&2; exit 1; }
-
-# Put every tracked file back in place:
-#  - installing dnsmasq replaces the repo's /usr/lib/systemd/system/dnsmasq.service
-#    with the stock unit (the wait-for-srv drop-in relies on its Restart=always)
-#  - the repo's srv/tftpboot files are hidden if they were checked out before
-#    /srv was mounted on top
+# --- 3. /srv (local directory for tftpboot, squashfs and built images) -----------
 mkdir -p /srv/tftpboot /srv/squashfs /srv/images
+
+# Installing dnsmasq replaces the repo's tracked
+# /usr/lib/systemd/system/dnsmasq.service with the package's stock unit. Put the
+# tracked copy back (it carries no special config today, but keep / matching the
+# repo so a later edit here actually takes effect).
 if [ -d /.git ]; then
-    git -C / checkout HEAD -- .
+    git -C / checkout HEAD -- usr/lib/systemd/system/dnsmasq.service srv/tftpboot/cmdline.txt srv/tftpboot/config.txt
 else
-    echo "WARNING: / is not a checkout of the gru repo - config files not restored" >&2
+    echo "WARNING: / is not a checkout of the gru repo - tracked files not restored" >&2
 fi
 
 # --- 4. permissions git does not always keep -------------------------------------

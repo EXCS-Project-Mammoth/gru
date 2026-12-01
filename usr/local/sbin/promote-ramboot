@@ -15,7 +15,7 @@ PREV=/srv/images/tftpboot.prev
 FILES=(kernel_2712.img initramfs_2712 BUILD-INFO)
 
 [ "$EUID" -eq 0 ]   || { echo "run as root" >&2; exit 1; }
-mountpoint -q /srv  || { echo "/srv not mounted" >&2; exit 1; }
+[ -w /srv ] || { echo "/srv missing or not writable - run gru-setup" >&2; exit 1; }
 mkdir -p "$TFTP"
 
 install_set() {  # install_set <from-dir>: copy a set into $TFTP, each file atomically

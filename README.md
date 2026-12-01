@@ -32,8 +32,7 @@ The pieces on gru:
 | `/etc/initramfs-tools-ramboot/` | initramfs-tools config for the **minion** initramfs (gru's own stays in `/etc/initramfs-tools`) |
 | `/usr/local/sbin/build-ramboot-initramfs` | Builds kernel + initramfs (with the squashfs) + DTBs + overlays into `/srv/images/ramboot/` |
 | `/usr/local/sbin/promote-ramboot` | Copies that build into `/srv/tftpboot`; `--rollback` restores the previous one |
-| `/usr/local/sbin/gru-setup` | Installs packages, mounts `/srv`, enables dnsmasq |
-| `/etc/systemd/system/dnsmasq.service.d/10-wait-for-srv.conf` | dnsmasq waits for the `/srv` USB disk |
+| `/usr/local/sbin/gru-setup` | Installs packages, creates `/srv`, enables dnsmasq |
 
 ## Setting up gru from scratch
 
@@ -50,8 +49,7 @@ Raspberry Pi kernel (`linux-image-rpi-2712`), modules and busybox.
      ipv4.addresses 192.168.1.186/24 ipv4.gateway 192.168.1.1 ipv4.dns 1.1.1.1
    sudo nmcli con up "Wired connection 1"
    ```
-3. Plug in the `/srv` USB disk (ext4). Note its UUID with `lsblk -f`.
-4. Check this repo out at `/`:
+3. Check this repo out at `/`:
    ```sh
    sudo -i
    apt update && apt install -y git
@@ -64,23 +62,22 @@ Raspberry Pi kernel (`linux-image-rpi-2712`), modules and busybox.
    This overwrites `/etc/ssh/sshd_config` (public keys + `ca.pub` user
    certificates). Check you can still SSH in from a second terminal before
    closing the first.
-5. Run the setup (pass the disk UUID if it is not the original gru disk):
+4. Run the setup:
    ```sh
-   gru-setup [srv-disk-uuid]
+   gru-setup
    ```
-6. Build the minion image. The rootfs directory must **not** be under `/srv`
-   (it is mounted `noexec`, which breaks the chroot):
+5. Build the minion image into `/srv/squashfs/node.squashfs`:
    ```sh
    git clone https://github.com/EXCS-Project-Mammoth/scripts.git /root/scripts
    /root/scripts/init-minion-image.sh /var/tmp/minion-rootfs
    ```
    It writes `/srv/squashfs/node.squashfs`.
-7. Build and serve the boot files:
+6. Build and serve the boot files:
    ```sh
    build-ramboot-initramfs
    promote-ramboot
    ```
-8. Power on the minions.
+7. Power on the minions.
 
 ### Minions
 
@@ -132,9 +129,14 @@ systemctl enable --now cloudflared cloudflared-update.timer
 
 ## Notes
 
-- `/etc/fstab` is no longer tracked (it held the old SD card's partition IDs,
-  which stop a freshly flashed card from booting). `gru-setup` adds the
-  `/srv` line itself. Checking this branch out on a system that has the old
-  commit checked out **deletes `/etc/fstab`**, so only do that on a fresh gru.
+- `/srv` is just a directory on gru's own rootfs - the boot files there
+  (`tftpboot`, `squashfs`, `images`) are small and all generated at runtime by
+  the scripts. No external disk is involved. Only
+  `srv/tftpboot/{cmdline,config}.txt` are tracked in git; everything else under
+  `/srv` is produced by `init-minion-image.sh`, `build-ramboot-initramfs` and
+  `promote-ramboot`. To put `/srv` on a separate USB disk instead, add an fstab
+  line for it and re-add the dnsmasq wait-for-srv drop-in (see git history).
+- `/etc/fstab` is not tracked (it held the old SD card's partition IDs, which
+  stop a freshly flashed card from booting).
 - `/etc/exports` (the old NFS-root setup) is kept for reference but nothing
   needs NFS any more and `gru-setup` does not install an NFS server.

@@ -17,7 +17,7 @@ KDIR=/usr/lib/linux-image-$KVER
 
 [ "$EUID" -eq 0 ]            || { echo "run as root" >&2; exit 1; }
 [ -d "$RB" ]                 || { echo "$RB missing - is the gru repo checked out at /?" >&2; exit 1; }
-mountpoint -q /srv           || { echo "/srv not mounted" >&2; exit 1; }
+[ -w /srv ]                 || { echo "/srv missing or not writable - run gru-setup" >&2; exit 1; }
 [ -f "$SQ" ]                 || { echo "$SQ missing - build the image first (init-minion-image.sh)" >&2; exit 1; }
 [ -n "$KVER" ]               || { echo "no *-rpi-2712 kernel in /lib/modules - install linux-image-rpi-2712" >&2; exit 1; }
 [ -d "/lib/modules/$KVER" ]  || { echo "no modules for kernel $KVER" >&2; exit 1; }
