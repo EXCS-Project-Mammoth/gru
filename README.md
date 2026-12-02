@@ -8,6 +8,52 @@ This repo is checked out at `/` on gru, so each file here sits at its real path
 (`etc/dnsmasq.conf` is `/etc/dnsmasq.conf`). `.gitignore` ignores everything
 else on the system. A new file in a subfolder needs `git add -f <PATH>` once.
 
+## Status of this branch (`ramboot`)
+
+This branch is not merged yet. While testing it, use the branch names instead
+of `main` in the steps below: `git checkout -f ramboot` for this repo and
+`git clone -b ramboot-fixes ...` for the scripts repo. Do **not** check out
+`main` on a fresh card: it still tracks an old `/etc/fstab` that stops the card
+booting.
+
+Tested on a fresh Pi 5 (`gru2`, Raspberry Pi OS Lite trixie) on 2026-12-01:
+
+| Step | Result |
+|---|---|
+| 1-2. Flash, static IP 192.168.1.186 | Works. The static IP is needed before anything else: without it the Pi had no route to the internet. |
+| 3. Check out the repo at `/` | Works. |
+| 4. `gru-setup` | Works. dnsmasq came up serving DHCP (port 67) and TFTP (port 69). It also upgraded the kernel (6.18.60 to 6.18.65); gru2 has not been rebooted since. |
+| 5. `init-minion-image.sh --lock-root` | Started, then interrupted during the debootstrap download (about 15 minutes in, no errors). **Not finished.** |
+| 6. `build-ramboot-initramfs`, `promote-ramboot` | **Not run yet** on a fresh gru. |
+| 7. Booting a minion | **Not tested.** |
+
+To carry on from where gru2 was left:
+
+```sh
+sudo -i
+pkill -f '[d]ebootstrap --arch'          # in case the interrupted build is still running
+rm -rf /var/tmp/minion-rootfs            # partial rootfs from the interrupted build
+git -C /root/scripts pull
+/root/scripts/init-minion-image.sh --lock-root /var/tmp/minion-rootfs
+build-ramboot-initramfs
+promote-ramboot
+```
+
+Things that have never been tried and are the first suspects if a minion does
+not boot:
+
+- `promote-ramboot` and `gru-setup` are new code (the original
+  `setup-ramboot.sh` was lost), not copies from the old gru.
+- A `/srv/tftpboot` holding only `config.txt`, `cmdline.txt`, the kernel,
+  initramfs, DTBs and overlays. The old gru's also held a full copy of a Pi OS
+  boot partition.
+- `etc/initramfs-tools-ramboot/initramfs.conf` was rebuilt from its values;
+  on the old gru it was probably a symlink to gru's own config.
+
+gru2 is a DHCP server for the whole 192.168.1.0/24 segment as soon as it is
+powered on (dnsmasq is enabled). The router at 192.168.1.1 also hands out
+addresses on that segment.
+
 ## How a minion boots
 
 1. The minion's EEPROM bootloader asks for DHCP. **dnsmasq** on gru
@@ -69,9 +115,11 @@ Raspberry Pi kernel (`linux-image-rpi-2712`), modules and busybox.
 5. Build the minion image into `/srv/squashfs/node.squashfs`:
    ```sh
    git clone https://github.com/EXCS-Project-Mammoth/scripts.git /root/scripts
-   /root/scripts/init-minion-image.sh /var/tmp/minion-rootfs
+   /root/scripts/init-minion-image.sh --lock-root /var/tmp/minion-rootfs
    ```
-   It writes `/srv/squashfs/node.squashfs`.
+   It writes `/srv/squashfs/node.squashfs`. `--lock-root` means no root
+   password (SSH key only); leave it off to be asked for one. The download
+   can take 20 minutes or more on a slow link.
 6. Build and serve the boot files:
    ```sh
    build-ramboot-initramfs
@@ -92,7 +140,7 @@ To add a minion: add a `dhcp-host=<MAC>,<IP>,<hostname>,infinite` line to
 
 ```sh
 rm -rf /var/tmp/minion-rootfs                               # the script wants an empty dir
-/root/scripts/init-minion-image.sh /var/tmp/minion-rootfs   # new node.squashfs
+/root/scripts/init-minion-image.sh --lock-root /var/tmp/minion-rootfs   # new node.squashfs
 build-ramboot-initramfs                                     # stage
 promote-ramboot                                             # serve
 # reboot the minions
